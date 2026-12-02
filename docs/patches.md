@@ -148,3 +148,55 @@ leader_arms:
 - `read_timeout` / `write_timeout` 的 getter/setter 里 `return self.read_timeout` 无限递归；
 - `gbot.py` 的 `are_motors_configured` / `find_motor_indices` / `set_bus_baudrate` 是 `pass` 空实现，
   标定流程依赖它们，所以走 `GBotMotorsBus` 这条路连校准都跑不通。
+
+---
+
+## 补丁 5：无显示环境（SSH/headless）下 `record` 直接崩溃
+
+**现象**：通过 SSH 在 Jetson/无桌面 Linux 上运行 `control_robot.py record`，打印
+`Error trying to import pynput. Switching to headless mode...` 之后仍然崩溃：
+
+```
+ImportError: this platform is not supported: ('failed to acquire X connection: Bad display name ""', ...)
+  File ".../control_utils.py", line 137, in init_keyboard_listener
+    from pynput import keyboard
+```
+
+**根因**：`control_utils.py` 的 `is_headless()` 在 pynput 导入失败的分支里打印了
+"Switching to headless mode" 却 `return False`（声称进入 headless 但返回值说不是），
+于是 `init_keyboard_listener()` 不走 headless 早退路径，再次导入 pynput 时崩溃。
+
+**修复**（`lerobot/common/robot_devices/control_utils.py`，约第 86 行）：
+
+```python
+    except Exception:
+        print("Error trying to import pynput. Switching to headless mode. ...")
+        traceback.print_exc()
+        print()
+        return True   # 原来是 return False —— pynput 导入失败即应判定为 headless
+```
+
+修复后 SSH 下自动进入 headless：无相机弹窗、无键盘控制（`→`/`←`/`ESC` 不可用，
+episode 跑满 `--episode-time-s` 自然结束），其余功能不受影响。
+若需要键盘控制与相机画面，在接显示器的本地终端里运行即可。
+
+---
+
+## 附：Jetson 上尝试过但**回退**的改动 —— 相机强制 MJPG
+
+**背景**（2026-11-21，AGX Orin）：把侧视相机换成另一台“1080P USB Camera”后，双相机同开时
+第二台必然失败，内核日志：
+
+```
+usb 1-4.3: Not enough bandwidth for new device state.
+usb 1-4.3: Not enough bandwidth for altsetting 6
+```
+
+**排查**：单开任一相机（裸 cv2 / lerobot 两条路径）都正常；双开时后开的一台拿不到
+USB2 等时带宽。曾尝试在 `OpenCVCamera.connect()` 里强制 `CAP_PROP_FOURCC=MJPG`
+（fourcc 读回确认设置成功），**双开依然失败** —— 说明 uvcvideo 的带宽预留按相机固件
+上报的端点描述符/最大帧缓冲计算（该 1080P 相机按 1080p 上报，预留巨大），与像素格式无关。
+
+**结论**：该型号相机不能与第二台 UVC 相机共享 USB2 总线出流。MJPG 补丁已回退
+（避免压缩伪影造成与训练数据的分布偏移）。最终方案：策略两路视频使用训练时的
+原配相机；新相机若需保留，只作为麦克风（不开视频流即不占等时带宽）。

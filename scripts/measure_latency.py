@@ -33,7 +33,7 @@ with torch.inference_mode():
         lat.append((time.perf_counter() - t0) * 1000)
 
 lat = np.array(lat)
-print(f"单次推理延迟 (RTX 4060 Laptop, batch=1, 2×480×640):")
+print(f"单次推理延迟 ({torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu'}, batch=1, 2×480×640):")
 print(f"  mean {lat.mean():.1f} ms | p50 {np.percentile(lat,50):.1f} ms | "
       f"p95 {np.percentile(lat,95):.1f} ms | max {lat.max():.1f} ms")
 print(f"  30 Hz 的预算是 33.3 ms/步 -> {'跟得上' if np.percentile(lat,95) < 33.3 else '跟不上'}")

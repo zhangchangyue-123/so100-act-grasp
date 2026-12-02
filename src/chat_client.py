@@ -16,6 +16,7 @@ MCP服务器：
 import asyncio
 import json
 import os
+import sys
 from typing import List, Dict, Any, Optional
 
 from openai import OpenAI
@@ -23,9 +24,35 @@ from mcp import ClientSession
 from mcp.client.sse import sse_client
 
 
+def _read_user_input(prompt: str) -> str:
+    """编码容错的 input() 替代品。
+
+    直接用 input() 时，如果终端/输入法送来的字节不是合法 UTF-8
+    （Windows SSH 常见 GBK、输入法截断、粘贴混编码），会抛
+    UnicodeDecodeError 直接崩掉。这里改为读原始字节，依次尝试
+    UTF-8 → GBK → GB18030，全部失败才用替换字符兜底，保证永不崩溃。
+    """
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    raw = sys.stdin.buffer.readline()
+    if not raw:          # Ctrl+D / 管道关闭
+        raise EOFError
+    raw = raw.rstrip(b"\r\n")
+    for enc in ("utf-8", "gbk", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 class MCPDeepSeekChat:
     def __init__(self, api_key: str, mcp_server_url: str = "http://localhost:8000/sse"):
-        self.deepseek_client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com")
+        # LLM 后端可切换：默认 DeepSeek 官方；
+        # 设 LLM_BASE_URL=http://127.0.0.1:11434/v1 + LLM_MODEL=deepseek-r1:14b 可走本地 ollama（离线）
+        base_url = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com")
+        self.model = os.environ.get("LLM_MODEL", "deepseek-chat")
+        self.deepseek_client = OpenAI(api_key=api_key, base_url=base_url)
         self.mcp_server_url = mcp_server_url
         self.available_tools: List[Any] = []
 
@@ -66,7 +93,7 @@ class MCPDeepSeekChat:
 
     async def chat_once(self, messages: List[Dict[str, Any]], tools_payload: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
         response = self.deepseek_client.chat.completions.create(
-            model="deepseek-chat",
+            model=self.model,
             messages=messages,
             tools=tools_payload if tools_payload else None,
             tool_choice="auto" if tools_payload else None,
@@ -97,7 +124,7 @@ class MCPDeepSeekChat:
         print("\n=== 交互式聊天开始（输入 exit 或 q 退出）===")
         while True:
             try:
-                user_input = input("你: ").strip()
+                user_input = _read_user_input("你: ").strip()
             except (EOFError, KeyboardInterrupt):
                 print("\n已退出。")
                 break
@@ -164,10 +191,22 @@ class MCPDeepSeekChat:
 
 
 async def main():
+    base_url = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com")
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
-        print("未检测到环境变量 DEEPSEEK_API_KEY。请设置后重试：")
-        print('  PowerShell: $env:DEEPSEEK_API_KEY = "sk-..."')
+        if "127.0.0.1" in base_url or "localhost" in base_url:
+            api_key = "ollama"   # 本地服务不需要真实 key，占位即可
+        else:
+            print("未检测到环境变量 DEEPSEEK_API_KEY。请设置后重试：")
+            print('  PowerShell: $env:DEEPSEEK_API_KEY = "sk-..."')
+            print('  或走本地 ollama: $env:LLM_BASE_URL = "http://127.0.0.1:11434/v1"; $env:LLM_MODEL = "deepseek-r1:14b"')
+            return
+
+    # 格式自检：key 必须是纯 ASCII（sk- 开头），常见错误是把示例占位符原样粘贴
+    if not api_key.isascii() or " " in api_key:
+        print(f"DEEPSEEK_API_KEY 格式不对（含中文/空格等非 ASCII 字符）: {api_key[:16]!r}")
+        print("常见原因：把命令里的占位文字（如“粘贴你的新key”）原样写进了 ~/.bashrc。")
+        print("请到 platform.deepseek.com → API Keys 复制真实密钥，替换后 source ~/.bashrc 再试。")
         return
 
     chat = MCPDeepSeekChat(api_key=api_key)

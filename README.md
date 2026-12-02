@@ -1,8 +1,8 @@
 # SO-100 机械臂：语言交互控制 + ACT 模仿学习抓取
 
-> A 6-DOF SO-100 arm with four capabilities: **(1) natural-language control through an LLM + MCP tool server**, **(2) end-to-end vision-based grasping learned from 50 human demonstrations with ACT**, **(3) master-slave teleoperation** written directly on the Feetech SDK, and **(4) colour-based block detection / tracking**. All numbers below are measured on real hardware, not estimated.
+> A 6-DOF SO-100 arm with four capabilities: **(1) natural-language control through an LLM + MCP tool server**, **(2) end-to-end vision-based grasping learned from 50 human demonstrations with ACT**, **(3) master-slave teleoperation** written directly on the Feetech SDK, and **(4) colour-based block detection / tracking** — plus **(5) a full edge deployment on Jetson AGX Orin**. All numbers below are measured on real hardware, not estimated.
 
-一台 6 自由度 SO-100 机械臂的四条能力线：
+一台 6 自由度 SO-100 机械臂的四条能力线，外加一条端侧部署线：
 
 | 能力          | 实现                                                           | 你说话 / 它自己动                         |
 | ----------- | ------------------------------------------------------------ | --------------------------------- |
@@ -10,6 +10,7 @@
 | **自主抓取**    | ACT（Action Chunking Transformer）视觉策略，2 路相机 → 6 维关节角          | 从初始位伸出 → 夹住积木 → 放进纸盒              |
 | **主从遥操作**   | 直接调飞特 SDK 的同步读写，带低通滤波 / 死区 / 比例与中位补偿                        | 手推 leader 臂，follower 实时跟随          |
 | **积木视觉定位**  | OpenCV 颜色阈值 + 面积/尺寸测量 + 质心轨迹                                 | 相机画面里直接框出积木并标尺寸                   |
+| **端侧部署**    | 完整迁移到 Jetson AGX Orin：27 Hz 控制环、p50 2.5 ms 推理、双相机 30 fps 并发      | 边缘设备上实时跑完“看-想-动”闭环            |
 
 ![成功抓取演示：伸出 → 夹住 → 抬起](figures/demo_grasp.gif)
 
@@ -51,6 +52,19 @@
 **速度对比**（同一段动作，从折叠位到积木）：人类演示 4.8 s，模型 7.7 s；但模型关节峰值速度（208 °/s）反而高于演示（163 °/s）——
 说明瓶颈是**轨迹有多余修正**，不是电机不够快。
 
+### 端侧部署（Jetson AGX Orin）
+
+| 项目 | 数值 |
+| --- | --- |
+| 平台 | Jetson AGX Orin 64GB，JetPack 6.2.1（L4T R36.4.7），CUDA 12.6，Python 3.10 |
+| 推理 | PyTorch 2.5（NVIDIA 官方 aarch64 轮子）fp32：**p50 2.5 ms / p95 3.2 ms**，显存 **285 MiB** |
+| 控制环 | **27 Hz**（双相机 640×480@30 fps 并发采集 + 串口同步读写 + 策略推理 + PNG 落盘；`jetson_clocks` 锁频后实测） |
+| 环境适配 | torchvision 与 NVIDIA torch 的 ABI 不兼容定点修复、`numpy<2`、venv 与系统 torch 隔离；详见 [docs/06-jetson-workflow.md](docs/06-jetson-workflow.md) |
+
+> 端侧抓取成功率仍在验证中：同一 checkpoint 在 Orin 夜间光照下连续 27 轮未完成抓取
+> （动作被执行器忠实执行，但策略下探深度只有演示的约 60% 就提前合爪）；
+> 对照实验指向光照域差距，改进路线见 [docs/06](docs/06-jetson-workflow.md) §6。
+
 ---
 
 ## 二、仓库结构
@@ -72,8 +86,15 @@ so100-act-grasp/
 │  ├─ export_metrics.py      # 导出 l1 / MAE（度）
 │  ├─ measure_latency.py     # 单次推理延迟（端侧部署基线）
 │  ├─ compare_speed.py       # 演示 vs 策略的动作节奏对比
-│  └─ summarize_eval.py      # 评估批次汇总（动作形态 + 末帧拼图）
+│  ├─ summarize_eval.py      # 评估批次汇总（动作形态 + 末帧拼图）
+│  ├─ align_start_pose.py    # 起始位姿对齐（手掰引导 + 到位判定，评估前必备）
+│  ├─ align_block.py         # 积木摆放视觉对齐（俯视 dx/dy 实时反馈，--wait 模式）
+│  ├─ fix_camera_yaml.py     # 按设备名自动校正 camera_index（USB 重枚举后必备）
+│  ├─ go_home.py             # 自动复位：两阶段限速插值 + 安全力矩时序
+│  ├─ mark_block_position.py # 侧视对照图：画出积木应放的位置
+│  └─ read_follower_angles.py# 只读六轴角度 + 起始位偏差（支持 JSON 输出）
 ├─ teleop/                   # 独立主从遥操作（不依赖 lerobot，跟随参数全可调）
+├─ jetson/                   # Orin 日常运维脚本（MCP 一键启动/对话、批量评估）
 ├─ perception/               # 颜色阈值积木检测 / 尺寸测量 / 轨迹跟踪（含局限性说明）
 ├─ tools/                    # 舵机监视（终端 + GUI）、相机取景、标注整理
 ├─ third_party/scservo_sdk/  # 飞特官方 SDK（MIT），随仓库分发，免 pip 安装
@@ -83,7 +104,9 @@ so100-act-grasp/
 ```
 
 **本仓库不包含 lerobot / GenkiBot 源码**（体积大且是 Apache-2.0 的 fork）。训练依赖它们的修改版，
-我对它的 4 处修复记录在 [docs/patches.md](docs/patches.md)，可自行打到 upstream lerobot 上。
+我对它的 **5 处修复**记录在 [docs/patches.md](docs/patches.md)，可自行打到 upstream lerobot 上；
+另有 1 条“尝试后回退”的记录（相机强制 MJPG）在补丁文档附录。Jetson 端侧部署的完整流程见
+[docs/06-jetson-workflow.md](docs/06-jetson-workflow.md)。
 
 ---
 
@@ -143,6 +166,15 @@ python tools/servo_angle_monitor.py      # 同上，Tkinter 图形界面
 | `LABELME_DIR`       | `.`                                         | JSON→TXT 的输入目录 |
 | `SEARCH_ROOT`       | `D:\`                                       | `file_search` 工具的默认搜索根目录 |
 
+### 6. Jetson AGX Orin 端侧（可选）
+
+完整环境构建见 [docs/06-jetson-workflow.md](docs/06-jetson-workflow.md)。把 [jetson/](jetson/) 里的脚本复制到 `~` 并加执行权限后：
+
+```bash
+bash ~/mcp_chat.sh             # MCP 对话控臂（服务端自动拉起；需先配置 DEEPSEEK_API_KEY）
+bash ~/run_eval_batch.sh 5     # 批量评估：相机自校正 → 自动复位 → 积木检测 → 逐轮录制
+```
+
 ---
 
 ## 四、实现要点（踩过的坑在这里）
@@ -156,6 +188,15 @@ python tools/servo_angle_monitor.py      # 同上，Tkinter 图形界面
 4. **退出后舵机锁死**：`disconnect()` 前先写 `Torque_Enable=0`，否则只能断电才能手动回位。
 5. **`--num-episodes` 是累计集数而不是“再录几集”**：复用同一个 `--repo-id` 时第二次会立刻退出、机械臂一动不动。
    改用 `--force-override 1` 或每次换 id。
+6. **USB2 等时带宽耗尽**：两台出流相机共用同一个 hub 上行时，第二台必报
+   `Not enough bandwidth for altsetting`（内核日志）。强制 MJPG 也无法规避——带宽预留按相机
+   固件上报的端点描述符计算。最终方案：分开 USB 通路 + 使用与训练同型号的原配相机。
+7. **相机索引会漂**：USB 重枚举后 `/dev/video*` 编号变化，两路画面可能互换且不报错。
+   `fix_camera_yaml.py` 按设备名（`USB Camera` = 侧视 / `USB 2.0 Camera` = 俯视）自动映射，
+   评估脚本每次启动先跑它。
+8. **部分相机首帧全白**：自动曝光需约 1 s 收敛，探测/对齐工具统一加 30 帧预热。
+9. **评估不需要 leader 臂**：`--robot-overrides "~leader_arms"` 可单独驱动 follower；
+   加 `max_relative_target=10` 可裁掉策略输出的异常跳变（演示数据全关节每 tick 最大变化 9.2°）。
 
 细节与代码片段见 [docs/patches.md](docs/patches.md)。
 
@@ -168,6 +209,10 @@ python tools/servo_angle_monitor.py      # 同上，Tkinter 图形界面
 - **标定是初始占位值**（`homing_offset` 全 2048、`drive_mode` 全 1）。采集与推理用同一套值所以自洽，
   但没有物理零点；**若重新标定或换臂，必须重新采集数据**。
 - **场景固定**：积木位置、纸盒位置与演示基本一致时才可靠，位置随机化会明显掉点。
+- **端侧（Orin）成功率尚未验证**：同一 checkpoint 在 Orin 夜间光照下连续 27 轮未完成抓取
+  （动作被执行器忠实执行——action 与 state 的最低点仅差 0.3°，但下探深度只有演示的约 60% 就提前合爪）；
+  对照实验指向光照域差距（Windows 白天 47–67% vs Orin 夜间 0/27），改进路线见
+  [docs/06-jetson-workflow.md](docs/06-jetson-workflow.md) 第 6 节。
 - 时序集成（`temporal_ensemble_coeff`）在本任务上实测**更差**（10 轮 0 成功），已放弃，原因写在
   [docs/05-lessons.md](docs/05-lessons.md)。
 - **自动评测还没有闭环**：目前成功率靠“动作形态数值 + 末帧拼图目视”。

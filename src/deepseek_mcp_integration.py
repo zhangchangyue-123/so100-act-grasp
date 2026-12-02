@@ -3,6 +3,8 @@
 
 import asyncio
 import json
+import os
+
 from openai import OpenAI
 from mcp import ClientSession
 from mcp.client.sse import sse_client
@@ -10,10 +12,17 @@ from mcp.client.sse import sse_client
 
 class DeepSeekMCPIntegration:
     def __init__(self, api_key: str, mcp_server_url: str = "http://localhost:8000/sse"):
-        """初始化DeepSeek和MCP客户端"""
+        """初始化 LLM 与 MCP 客户端。
+
+        LLM 后端可用环境变量切换：
+          LLM_BASE_URL  默认 https://api.deepseek.com；本地 ollama 用 http://127.0.0.1:11434/v1
+          LLM_MODEL     默认 deepseek-chat；本地可用 deepseek-r1:14b 等
+        """
+        self.base_url = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com")
+        self.model = os.environ.get("LLM_MODEL", "deepseek-chat")
         self.deepseek_client = OpenAI(
             api_key=api_key,
-            base_url="https://api.deepseek.com"
+            base_url=self.base_url,
         )
         self.mcp_server_url = mcp_server_url
         self.available_tools = []
@@ -73,7 +82,7 @@ class DeepSeekMCPIntegration:
         
         # 调用DeepSeek API
         response = self.deepseek_client.chat.completions.create(
-            model="deepseek-chat",
+            model=self.model,
             messages=messages,
             tools=tools if tools else None,
             tool_choice="auto" if tools else None,
@@ -118,7 +127,7 @@ class DeepSeekMCPIntegration:
             
             # 再次调用DeepSeek获取最终回复
             final_response = self.deepseek_client.chat.completions.create(
-                model="deepseek-chat",
+                model=self.model,
                 messages=messages,
                 stream=False
             )
@@ -130,11 +139,18 @@ class DeepSeekMCPIntegration:
 
 async def main():
     """主函数示例"""
-    import os
-
+    base_url = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com")
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
-        raise SystemExit("请先设置环境变量 DEEPSEEK_API_KEY（PowerShell: $env:DEEPSEEK_API_KEY = 'sk-...'）")
+        if "127.0.0.1" in base_url or "localhost" in base_url:
+            api_key = "ollama"   # 本地服务不需要真实 key，占位即可
+        else:
+            raise SystemExit("请先设置环境变量 DEEPSEEK_API_KEY，或用 LLM_BASE_URL 指向本地 ollama")
+    if not api_key.isascii() or " " in api_key:
+        raise SystemExit(
+            f"DEEPSEEK_API_KEY 含非 ASCII 字符（{api_key[:16]!r}）——"
+            "常见于把示例占位符原样写入 ~/.bashrc，请替换为 platform.deepseek.com 的真实密钥"
+        )
 
     # 初始化集成客户端
     integration = DeepSeekMCPIntegration(api_key=api_key)

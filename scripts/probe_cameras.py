@@ -32,6 +32,10 @@ def main():
         opened = cap.isOpened()
         shape = None
         if opened:
+            # 预热：丢弃前 30 帧，等自动曝光收敛
+            # （部分相机如 "1080P USB Camera" 首帧全白，不预热会误判为坏图）
+            for _ in range(30):
+                cap.read()
             ok, frame = cap.read()
             if ok and frame is not None:
                 shape = frame.shape

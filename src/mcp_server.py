@@ -17,6 +17,14 @@ try:
 except Exception:
     pyttsx3 = None  # 运行时再提示缺失依赖
 
+# 舵机总线默认串口：环境变量 ARM_PORT 优先；否则按平台给默认值。
+# Linux 用 by-id 路径按 CH343 硬件序列号绑定（换 USB 口不漂移），指向 follower（从臂）。
+DEFAULT_ARM_PORT = os.environ.get("ARM_PORT") or (
+    "COM6" if os.name == "nt"
+    else "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5C63050346-if00"
+)
+DEFAULT_ARM_BAUDRATE = int(os.environ.get("ARM_BAUDRATE", "1000000"))
+
 #### 工具函数 ####
 # 添加加法工具
 @mcp.tool()
@@ -119,8 +127,8 @@ def file_search(
 @mcp.tool()
 def set_student_servo_angles(
     angles: List[float],
-    port: str = "COM7",
-    baudrate: int = 1000000,
+    port: str = DEFAULT_ARM_PORT,
+    baudrate: int = DEFAULT_ARM_BAUDRATE,
     timeout: float = 0.1,
 ) -> str:
     """
@@ -128,7 +136,7 @@ def set_student_servo_angles(
 
     参数：
       - angles: 长度为 6 的角度列表（单位：度，范围 -90~90）
-      - port: 串口名称（默认 COM7）
+      - port: 串口名称（默认取环境变量 ARM_PORT，Linux 下为 follower 的 by-id 路径）
       - baudrate: 波特率（默认 1000000）
       - timeout: 串口超时（秒，默认 0.1）
 
@@ -316,8 +324,8 @@ def tts_speak(
 def set_student_servo_angle(
     servo_id: int,
     angle: float,
-    port: str = "COM12",
-    baudrate: int = 1000000,
+    port: str = DEFAULT_ARM_PORT,
+    baudrate: int = DEFAULT_ARM_BAUDRATE,
     timeout: float = 0.1,
 ) -> str:
     """
@@ -326,7 +334,7 @@ def set_student_servo_angle(
     参数：
       - servo_id: 电机 ID（1~6）
       - angle: 角度（度，范围 -90~90）
-      - port: 串口名称（默认 COM12）
+      - port: 串口名称（默认取环境变量 ARM_PORT，Linux 下为 follower 的 by-id 路径）
       - baudrate: 波特率（默认 1000000）
       - timeout: 串口超时（秒，默认 0.1）
 
