@@ -41,3 +41,26 @@ python teleop/master_slave_teleop.py
 - 30 Hz 轮询，快速动作会略有滞后；
 - 没有急停、限幅、watchdog——主端拔线后从端保持在最后位置（这点在 lerobot 版本里也一样，
   属于待补的安全层，见 [../docs/05-lessons.md](../docs/05-lessons.md)）。
+
+## v3：100Hz + 自适应平滑（`master_slave_teleop_v3.py`）
+
+v1 的抖动抑制实验版，主要改动都在软件算法上：
+
+- **100Hz 控制环**（`--poll 0.01`）：每 tick 步长只有 v1 的 1/3，减少“跳台阶”抖动；
+- **中值(3) + 速度门控 EMA**：静止时强平滑（alpha 0.20）、移动时弱平滑（alpha 0.85）；
+- **命令速率限制** `--max-vel`（counts/s，默认 1500 ≈ 132°/s）；
+- **速度前馈** `--ff`（默认 1 tick），补偿串口 + 伺服延迟；
+- `--measure` 每 2 秒打印从臂实际位置的**抖动均值/方向反转次数**，可用于 A/B 对比。
+
+默认值：`--speed 1500 --acc 100 --alpha-still 0.20 --alpha-move 0.85 --deadband 3`。
+
+```bash
+# 常规跟随
+python teleop/master_slave_teleop_v3.py
+# 带抖动指标（每 2 秒打印）
+python teleop/master_slave_teleop_v3.py --measure
+```
+
+调参：觉得慢 → 调大 `--max-vel/--speed/--ff`；觉得抖 → 调小 `--speed/--acc/--alpha-move`。
+串口默认 Windows 用 COM5/COM6、Jetson 用 by-id，均可用 `TELEOP_MASTER_PORT` /
+`TELEOP_SLAVE_PORT` 覆盖。
